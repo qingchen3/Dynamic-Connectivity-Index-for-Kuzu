@@ -220,7 +220,7 @@ void RelTable::insert(Transaction* transaction, TableInsertState& insertState) {
             relInsertState.propertyVectors.end());
         KU_ASSERT(relInsertState.srcNodeIDVector.state->getSelVector().getSelSize() == 1);
 
-	dcprof::Scope dcWal{dcprof::Phase::LocalWal};
+	    dcprof::Scope dcWal{dcprof::Phase::LocalWal};
 
         auto& wal = transaction->getLocalWAL();
         wal.logTableInsertion(tableID, TableType::REL,
@@ -500,7 +500,7 @@ void RelTable::commit(main::ClientContext* context, TableCatalogEntry* tableEntr
     // transactions have an empty local CSR index) and before the insert scan
     // (delete-then-reinsert of the same pair must end present in the index).
     if (!relBackedIndexes.empty()) {
-	dcprof::Scope dcDispatch{dcprof::Phase::DeleteDispatch};
+	    dcprof::Scope dcDispatch{dcprof::Phase::DeleteDispatch};
 
         for (const auto& [srcOffset, dstOffset, relID] : localRelTable.pendingRelDeletes) {
 
@@ -552,7 +552,7 @@ void RelTable::commit(main::ClientContext* context, TableCatalogEntry* tableEntr
     dcStorage.stop();
 
     if (!relBackedIndexes.empty()) {
-	dcprof::Scope dcDispatch{dcprof::Phase::InsertDispatch};
+	    dcprof::Scope dcDispatch{dcprof::Phase::InsertDispatch};
 
         for (auto& [srcOffset, rowIndices] : localRelTable.getCSRIndex(RelDataDirection::FWD)) {
             for (const auto row : rowIndices) {
