@@ -22,7 +22,7 @@ namespace algo_extension {
 namespace dtree_internal {
 
     DNode* reroot(DNode * n_w) {
-	dcprof::Scope dcPhase{dcprof::Phase::Reroot};
+	    dcprof::Scope dcPhase{dcprof::Phase::Reroot};
 
         if (n_w->parent != nullptr) {
             DNode* ch = n_w;
