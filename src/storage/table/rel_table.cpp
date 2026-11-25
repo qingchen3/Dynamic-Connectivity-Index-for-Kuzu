@@ -319,7 +319,7 @@ bool RelTable::delete_(Transaction* transaction, TableDeleteState& deleteState) 
         if (deleteState.logToWAL && transaction->shouldLogToWAL()) {
             KU_ASSERT(transaction->isWriteTransaction());
 
-	    dcprof::Scope dcWal{dcprof::Phase::LocalWal};
+	        dcprof::Scope dcWal{dcprof::Phase::LocalWal};
 
             auto& wal = transaction->getLocalWAL();
             wal.logRelDelete(tableID, &relDeleteState.srcNodeIDVector,
