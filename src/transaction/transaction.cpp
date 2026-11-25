@@ -83,7 +83,7 @@ void Transaction::commit(storage::WAL* wal) {
     }
 
     if (shouldLogToWAL()) {
-	dcprof::Scope dcWal{dcprof::Phase::CommitWal};
+	    dcprof::Scope dcWal{dcprof::Phase::CommitWal};
 
         KU_ASSERT(localWAL && wal);
         localWAL->logCommit();
@@ -91,7 +91,7 @@ void Transaction::commit(storage::WAL* wal) {
         localWAL->clear();
     }
     if (hasCatalogChanges) {
-	dcprof::Scope dcCatalog{dcprof::Phase::CatalogPublish};
+	    dcprof::Scope dcCatalog{dcprof::Phase::CatalogPublish};
 
         Catalog::Get(*clientContext)->incrementVersion();
         hasCatalogChanges = false;
