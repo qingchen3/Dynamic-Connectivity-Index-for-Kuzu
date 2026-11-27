@@ -507,7 +507,7 @@ void RelTable::commit(main::ClientContext* context, TableCatalogEntry* tableEntr
             dcprof::Scope dcCallback{dcprof::Phase::IndexCallback};
 
             for (auto* index : relBackedIndexes) {
-                 index->commitRelDelete(context, srcOffset, dstOffset, relID);
+                index->commitRelDelete(context, srcOffset, dstOffset, relID);
             }
         }
     }
