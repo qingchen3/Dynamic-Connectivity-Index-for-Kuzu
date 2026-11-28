@@ -154,12 +154,10 @@ std::vector<common::offset_t> NativeDynamicConnectivityIndex::neighborsInView(
         };
     
     collect(
-        cachedGraph->scanFwd({nodeOffset, indexInfo.tableID}, *cachedScanState),
-        common::RelDataDirection::FWD);
+        cachedGraph->scanFwd({nodeOffset, indexInfo.tableID}, *cachedScanState));
     
     collect(
-        cachedGraph->scanBwd({nodeOffset, indexInfo.tableID}, *cachedScanState),
-        common::RelDataDirection::BWD);
+        cachedGraph->scanBwd({nodeOffset, indexInfo.tableID}, *cachedScanState));
 
     return neighbors_offsets;
     
