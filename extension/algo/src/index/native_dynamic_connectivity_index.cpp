@@ -104,8 +104,7 @@ void NativeDynamicConnectivityIndex::deleteEdge(
 bool NativeDynamicConnectivityIndex::connected(common::nodeID_t src, common::nodeID_t dst) const {
     const auto u = toBackendKey(src);
     const auto v = toBackendKey(dst);
-    if (backend->queryRestructures()) {
-        // This query rewrites the forest, so it needs it to itself.
+    if (backend->queryRestructures()) { // D-tree queries restructure the forest, which is translated into read-write operations
         std::unique_lock lock{mtx};
         return backend->connected(u, v);
     }
@@ -194,7 +193,7 @@ bool NativeDynamicConnectivityIndex::connectedBySearch(main::ClientContext* cont
 
 bool NativeDynamicConnectivityIndex::connected(main::ClientContext* context,
     common::nodeID_t src, common::nodeID_t dst) const {
-
+    
 }
 
 bool NativeDynamicConnectivityIndex::isBackedByRelTable(
