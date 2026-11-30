@@ -8,6 +8,7 @@
 #include <memory>
 #include <shared_mutex>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 
@@ -44,6 +45,18 @@ public:
 
     bool connected(main::ClientContext* context, common::nodeID_t src,
         common::nodeID_t dst) const;
+
+    struct EdgeVersion {
+        common::offset_t parent;
+        common::offset_t child;
+        common::transaction_t insertTS;
+        common::transaction_t deleteTS;
+    };
+
+    using EdgeVersions = std::unordered_multimap<common::offset_t, EdgeVersion>;
+    EdgeVersions uncommittedInsertVersions(main::ClientContext* context) const;
+    static bool isVisible(const EdgeVersion& version,
+        const transaction::Transaction* transaction);
 
     void setBuildTimestamp(common::transaction_t startTS);
     
