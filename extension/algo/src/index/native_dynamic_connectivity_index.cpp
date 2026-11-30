@@ -19,6 +19,9 @@
 #include <chrono>
 #include <stdexcept>
 #include <queue>
+#include <optional>
+#include <unordered_map>
+#include <utility>
 
 #include "common/dc_runtime_profile.h"
 namespace dcprof = kuzu::common::dc_profile;
@@ -119,6 +122,34 @@ void NativeDynamicConnectivityIndex::setBuildTimestamp(common::transaction_t sta
     lastDeleteTS = startTS;
 }
 
+NativeDynamicConnectivityIndex::EdgeVersions
+NativeDynamicConnectivityIndex::uncommittedInsertVersions(main::ClientContext* context) const {
+    const auto transaction = transaction::Transaction::Get(*context);
+    const auto relTable = storage::StorageManager::Get(*context)
+                            ->getTable(sourceRelTableID)
+                            ->ptrCast<storage::RelTable>();
+    EdgeVersions versions;
+    for (const auto& rel : relTable->getUncommittedInserts(transaction)) {
+        // Inserted by this transaction, not deleted: LadybugDB marks an
+        // uncommitted insert with the inserting transaction's ID.
+        const EdgeVersion version{rel.srcOffset, rel.dstOffset, transaction->getID(),
+            common::INVALID_TRANSACTION};
+        versions.emplace(rel.srcOffset, version);
+        if (rel.dstOffset != rel.srcOffset) {
+            versions.emplace(rel.dstOffset, version);
+        }
+    }
+    return versions;
+}
+
+bool NativeDynamicConnectivityIndex::isVisible(const EdgeVersion& version,
+    const transaction::Transaction* transaction) {
+    const auto counts = [&](common::transaction_t mark) {
+        return mark == transaction->getID() || mark <= transaction->getStartTS();
+    };
+    return counts(version.insertTS) && !counts(version.deleteTS);
+}
+
 std::vector<common::offset_t> NativeDynamicConnectivityIndex::neighborsInView(
     main::ClientContext* context, common::offset_t nodeOffset,
     std::unique_ptr<graph::OnDiskGraph>& cachedGraph,
@@ -191,7 +222,137 @@ bool NativeDynamicConnectivityIndex::connectedBySearch(main::ClientContext* cont
 
 bool NativeDynamicConnectivityIndex::connected(main::ClientContext* context,
     common::nodeID_t src, common::nodeID_t dst) const {
-    
+    using node_key_t = DynamicConnectivityIndex::node_key_t;
+    const auto u = toBackendKey(src);
+    const auto v = toBackendKey(dst);
+    const auto transaction = transaction::Transaction::Get(*context);
+
+    const auto relTable = storage::StorageManager::Get(*context)
+                              ->getTable(sourceRelTableID)
+                              ->ptrCast<storage::RelTable>();
+    const bool hasPendingInserts = relTable->hasUncommittedInserts(transaction);
+    const bool hasPendingDeletes = relTable->hasUncommittedDeletes(transaction);
+    const auto insertVersions =
+        hasPendingInserts ? uncommittedInsertVersions(context) : EdgeVersions{};
+
+    const char* printSetting = std::getenv("DC_PRINT_QUERY_PATH");
+    const bool printPath = printSetting != nullptr && printSetting[0] == '1';
+    const auto report = [&](const char* path, bool answer) {
+        if (printPath) {
+            std::fprintf(stderr, "DC_QUERY_PATH method=%s src=%lld dst=%lld path=%s answer=%d\n",
+                backend->getName().c_str(), static_cast<long long>(u),
+                static_cast<long long>(v), path, answer ? 1 : 0);
+        }
+        return answer;
+    };
+
+    std::vector<node_key_t> pathU;
+    std::vector<node_key_t> pathV;
+    std::vector<std::pair<node_key_t, node_key_t>> joinedRoots;
+    bool forestInView = false;
+    bool forestHasAll = false;
+    const auto readForest = [&]() -> std::optional<bool> {
+        const auto startTS = transaction->getStartTS();
+        if (u == v || (startTS >= lastChangeTS && !hasPendingInserts && !hasPendingDeletes)) {
+            return backend->connected(u, v);
+        }
+        backend->rootPath(u, pathU);
+        backend->rootPath(v, pathV);
+        std::vector<node_key_t> walk;
+        const auto rootOf = [&](common::offset_t node) {
+            walk.clear();
+            backend->rootPath(toBackendKey(node), walk);
+            return walk.back();
+        };
+        for (const auto& [node, version] : insertVersions) {
+            if (node != version.parent || !isVisible(version, transaction)) {
+                continue;
+            }
+            joinedRoots.emplace_back(rootOf(version.parent), rootOf(version.child));
+        }
+        forestInView = startTS >= lastChangeTS && !hasPendingDeletes;
+        forestHasAll = lastDeleteTS <= startTS;
+        return std::nullopt;
+    };
+    std::optional<bool> answer;
+    if (backend->queryRestructures()) {
+        std::unique_lock lock{mtx};
+        answer = readForest();
+    } else {
+        // The D-trees's  queries could change the tree
+        std::shared_lock lock{mtx};
+        answer = readForest();
+    }
+    if (answer.has_value()) {
+        return report("index", *answer);
+    }
+
+    std::unique_ptr<graph::OnDiskGraph> cachedGraph;
+    std::unique_ptr<graph::NbrScanState> cachedScanState;
+    const auto search = [&] {
+        return connectedBySearch(context, static_cast<common::offset_t>(u),
+            static_cast<common::offset_t>(v), cachedGraph, cachedScanState);
+    };
+
+    std::unordered_map<node_key_t, node_key_t> groupOf;
+    const auto find = [&](node_key_t x) {
+        for (auto it = groupOf.find(x); it != groupOf.end(); it = groupOf.find(x)) {
+            const auto next = it->second;
+            if (const auto nextIt = groupOf.find(next); nextIt != groupOf.end()) {
+                it->second = nextIt->second;
+            }
+            x = next;
+        }
+        return x;
+    };
+    for (const auto& [rootA, rootB] : joinedRoots) {
+        const auto groupA = find(rootA);
+        const auto groupB = find(rootB);
+        if (groupA != groupB) {
+            groupOf[groupA] = groupB;
+        }
+    }
+
+    const bool joined = find(pathU.back()) == find(pathV.back());
+    const char* versionsPath = hasPendingInserts ? "index+versions" : "index-checked";
+    if (joined && forestInView) {
+        return report(versionsPath, true);
+    }
+    if (!joined && forestHasAll) {
+        return report(versionsPath, false);
+    }
+
+    if (pathU.back() != pathV.back()) {
+        return report("search", search());
+    }
+
+    while (pathU.size() > 1 && pathV.size() > 1 &&
+           pathU[pathU.size() - 2] == pathV[pathV.size() - 2]) {
+        pathU.pop_back();
+        pathV.pop_back();
+    }
+    const auto seesEveryStep = [&](const std::vector<node_key_t>& path) {
+        for (size_t i = 0; i + 1 < path.size(); i++) {
+            const auto parent = static_cast<common::offset_t>(path[i + 1]);
+            bool found = false;
+            for (const auto nbr : neighborsInView(context,
+                     static_cast<common::offset_t>(path[i]), cachedGraph, cachedScanState)) {
+                if (nbr == parent) {
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) {
+                return false;
+            }
+        }
+        return true;
+    };
+    if (seesEveryStep(pathU) && seesEveryStep(pathV)) {
+        return report("index-checked", true);
+    }
+
+    return report("search", search());
 }
 
 bool NativeDynamicConnectivityIndex::isBackedByRelTable(
