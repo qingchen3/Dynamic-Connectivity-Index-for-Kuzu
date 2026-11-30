@@ -142,7 +142,7 @@ struct UncommittedRel {
     common::offset_t srcOffset;
     common::offset_t dstOffset;
     common::internalID_t relID;
-}
+};
 
 class KUZU_API RelTable final : public Table {
 public:
