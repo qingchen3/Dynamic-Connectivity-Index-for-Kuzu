@@ -138,6 +138,12 @@ struct KUZU_API RelTableDeleteState final : TableDeleteState {
           relIDVector{relIDVector}, detachDeleteDirection{detachDeleteDirection} {}
 };
 
+struct UncommittedRel {
+    common::offset_t srcOffset;
+    common::offset_t dstOffset;
+    common::internalID_t relID;
+}
+
 class KUZU_API RelTable final : public Table {
 public:
     using rel_multiplicity_constraint_throw_func_t =
@@ -171,6 +177,9 @@ public:
 
     bool hasUncommittedInserts(const transaction::Transaction* transaction) const;
     bool hasUncommittedDeletes(const transaction::Transaction* transaction) const;
+
+    std::vector<UncommittedRel> getUncommittedInserts(
+        const transaction::Transaction* transaction) const;
 
     void throwIfNodeHasRels(transaction::Transaction* transaction,
         common::RelDataDirection direction, common::ValueVector* srcNodeIDVector,
