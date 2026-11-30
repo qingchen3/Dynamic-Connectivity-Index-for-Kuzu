@@ -389,6 +389,29 @@ bool RelTable::hasUncommittedDeletes(const Transaction* transaction) const {
     return localTable && !localTable->cast<LocalRelTable>().pendingRelDeletes.empty();
 }
 
+std::vector<UncommittedRel> RelTable::getUncommittedInserts(const Transaction* transaction) const {
+    std::vector<UncommittedRel> result;
+    const auto localTable = transaction->getLocalStorage()->getLocalTable(tableID);
+    if (!localTable) {
+        return result;
+    }
+    auto& localRelTable = localTable->cast<LocalRelTable>();
+    auto& localNodeGroup = localRelTable.getLocalNodeGroup();
+    for (auto& [srcOffset, rowIndices] : localRelTable.getCSRIndex(RelDataDirection::FWD)) {
+        for (const auto row : rowIndices) {
+            auto [chunkedGroupIdx, rowInChunk] =
+                StorageUtils::getQuotientRemainder(row, StorageConfig::CHUNKED_NODE_GROUP_CAPACITY);
+            auto* chunkedGroup = localNodeGroup.getChunkedNodeGroup(chunkedGroupIdx);
+            const auto dstOffset = chunkedGroup->getColumnChunk(LOCAL_NBR_NODE_ID_COLUMN_ID)
+                .getValue<offset_t>(rowInChunk);
+            const auto relOffset = chunkedGroup->getColumnChunk(LOCAL_REL_ID_COLUMN_ID)
+                .getValue<offset_t>(rowInChunk);
+            result.push_back(UncommittedRel{srcOffset, dstOffset, internalID_t{relOffset, tableID}});
+        }
+    }
+    return result;
+}
+
 void RelTable::throwIfNodeHasRels(Transaction* transaction, RelDataDirection direction,
     ValueVector* srcNodeIDVector, const rel_multiplicity_constraint_throw_func_t& throwFunc) const {
     const auto nodeIDPos = srcNodeIDVector->state->getSelVector()[0];
