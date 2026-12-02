@@ -276,10 +276,10 @@ bool NativeDynamicConnectivityIndex::connected(main::ClientContext* context,
     };
     std::optional<bool> answer;
     if (backend->queryRestructures()) {
+        // The D-trees's  queries could change the tree
         std::unique_lock lock{mtx};
         answer = readForest();
     } else {
-        // The D-trees's  queries could change the tree
         std::shared_lock lock{mtx};
         answer = readForest();
     }
