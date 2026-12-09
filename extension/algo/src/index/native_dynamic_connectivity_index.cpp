@@ -226,6 +226,11 @@ bool NativeDynamicConnectivityIndex::connected(main::ClientContext* context,
     using node_key_t = DynamicConnectivityIndex::node_key_t;
     const auto u = toBackendKey(src);
     const auto v = toBackendKey(dst);
+
+    if (u == v) { // a quick answer
+        return true;
+    }
+
     const auto transaction = transaction::Transaction::Get(*context);
     const auto startTS = transaction->getStartTS();
 
