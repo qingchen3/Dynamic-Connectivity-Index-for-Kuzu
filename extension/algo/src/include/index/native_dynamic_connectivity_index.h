@@ -129,7 +129,7 @@ private:
     std::unique_ptr<DynamicConnectivityIndex> backend;
 
     mutable std::shared_mutex mtx;
-    common::transaction_t lastInsertTS = 0;
+    common::transaction_t lastChangeTS = 0;
     common::transaction_t lastDeleteTS = 0;
 };
 
