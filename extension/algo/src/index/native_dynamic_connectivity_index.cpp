@@ -7,6 +7,7 @@
 #include "common/exception/runtime.h"
 #include "transaction/transaction.h"
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <shared_mutex>
 #include <string>
@@ -264,6 +265,10 @@ bool NativeDynamicConnectivityIndex::connected(main::ClientContext* context,
     // Case 3: the forest is not the same as this transaction's graph
     // There are uncommitted changes
 
+    std::unique_ptr<graph::OnDiskGraph> cachedGraph;
+    std::unique_ptr<graph::NbrScanState> cachedScanState;
+    return connectedBySearch(context, static_cast<common::offset_t>(u),
+        static_cast<common::offset_t>(v), cachedGraph, cachedScanState);
 }
 
 bool NativeDynamicConnectivityIndex::isBackedByRelTable(
