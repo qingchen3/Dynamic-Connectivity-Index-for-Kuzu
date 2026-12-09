@@ -226,7 +226,9 @@ bool NativeDynamicConnectivityIndex::connected(main::ClientContext* context,
     const auto u = toBackendKey(src);
     const auto v = toBackendKey(dst);
     const auto transaction = transaction::Transaction::Get(*context);
+    const auto startTS = transaction->getStartTS();
 
+    // This transaction's own uncommitted changes;
     const auto relTable = storage::StorageManager::Get(*context)
                               ->getTable(sourceRelTableID)
                               ->ptrCast<storage::RelTable>();
@@ -235,124 +237,35 @@ bool NativeDynamicConnectivityIndex::connected(main::ClientContext* context,
     const auto insertVersions =
         hasPendingInserts ? uncommittedInsertVersions(context) : EdgeVersions{};
 
-    const char* printSetting = std::getenv("DC_PRINT_QUERY_PATH");
-    const bool printPath = printSetting != nullptr && printSetting[0] == '1';
-    const auto report = [&](const char* path, bool answer) {
-        if (printPath) {
-            std::fprintf(stderr, "DC_QUERY_PATH method=%s src=%lld dst=%lld path=%s answer=%d\n",
-                backend->getName().c_str(), static_cast<long long>(u),
-                static_cast<long long>(v), path, answer ? 1 : 0);
-        }
-        return answer;
-    };
+    const auto startTS = transaction->getStartTS();
 
-    std::vector<node_key_t> pathU;
-    std::vector<node_key_t> pathV;
-    std::vector<std::pair<node_key_t, node_key_t>> joinedRoots;
-    bool forestInView = false;
-    bool forestHasAll = false;
-    const auto readForest = [&]() -> std::optional<bool> {
-        const auto startTS = transaction->getStartTS();
-        if (u == v || (startTS >= lastChangeTS && !hasPendingInserts && !hasPendingDeletes)) {
+    // Case 0: the forest is exactly this transaction's graph. True when the transaction has
+    // no uncommitted changes of its own AND no commit has changed the forest since it began.
+    const auto case0 = [&] {
+        return !hasPendingInserts && !hasPendingDeletes && startTS >= lastChangeTS;
+    };
+    if (backend->queryRestructures()) {
+        std::unique_lock lock{mtx}; // The D-tree's query rewrites the forest.
+        if (case0()) {
             return backend->connected(u, v);
         }
-        backend->rootPath(u, pathU);
-        backend->rootPath(v, pathV);
-        std::vector<node_key_t> walk;
-        const auto rootOf = [&](common::offset_t node) {
-            walk.clear();
-            backend->rootPath(toBackendKey(node), walk);
-            return walk.back();
-        };
-        for (const auto& [node, version] : insertVersions) {
-            if (node != version.parent || !isVisible(version, transaction)) {
-                continue;
-            }
-            joinedRoots.emplace_back(rootOf(version.parent), rootOf(version.child));
-        }
-        forestInView = startTS >= lastChangeTS && !hasPendingDeletes;
-        forestHasAll = lastDeleteTS <= startTS;
-        return std::nullopt;
-    };
-    std::optional<bool> answer;
-    if (backend->queryRestructures()) {
-        // The D-trees's  queries could change the tree
-        std::unique_lock lock{mtx};
-        answer = readForest();
     } else {
         std::shared_lock lock{mtx};
-        answer = readForest();
-    }
-    if (answer.has_value()) {
-        return report("index", *answer);
-    }
-
-    std::unique_ptr<graph::OnDiskGraph> cachedGraph;
-    std::unique_ptr<graph::NbrScanState> cachedScanState;
-    const auto search = [&] {
-        return connectedBySearch(context, static_cast<common::offset_t>(u),
-            static_cast<common::offset_t>(v), cachedGraph, cachedScanState);
-    };
-
-    std::unordered_map<node_key_t, node_key_t> groupOf;
-    const auto find = [&](node_key_t x) {
-        for (auto it = groupOf.find(x); it != groupOf.end(); it = groupOf.find(x)) {
-            const auto next = it->second;
-            if (const auto nextIt = groupOf.find(next); nextIt != groupOf.end()) {
-                it->second = nextIt->second;
-            }
-            x = next;
-        }
-        return x;
-    };
-    for (const auto& [rootA, rootB] : joinedRoots) {
-        const auto groupA = find(rootA);
-        const auto groupB = find(rootB);
-        if (groupA != groupB) {
-            groupOf[groupA] = groupB;
+        if (case0()) {
+            return backend->connected(u, v);
         }
     }
 
-    const bool joined = find(pathU.back()) == find(pathV.back());
-    const char* versionsPath = hasPendingInserts ? "index+versions" : "index-checked";
-    if (joined && forestInView) {
-        return report(versionsPath, true);
-    }
-    if (!joined && forestHasAll) {
-        return report(versionsPath, false);
-    }
+    // Case 1: the forest is exactly this transaction's graph. 
+    // There are uncommitted changes 
 
-    if (pathU.back() != pathV.back()) {
-        return report("search", search());
-    }
 
-    while (pathU.size() > 1 && pathV.size() > 1 &&
-           pathU[pathU.size() - 2] == pathV[pathV.size() - 2]) {
-        pathU.pop_back();
-        pathV.pop_back();
-    }
-    const auto seesEveryStep = [&](const std::vector<node_key_t>& path) {
-        for (size_t i = 0; i + 1 < path.size(); i++) {
-            const auto parent = static_cast<common::offset_t>(path[i + 1]);
-            bool found = false;
-            for (const auto nbr : neighborsInView(context,
-                     static_cast<common::offset_t>(path[i]), cachedGraph, cachedScanState)) {
-                if (nbr == parent) {
-                    found = true;
-                    break;
-                }
-            }
-            if (!found) {
-                return false;
-            }
-        }
-        return true;
-    };
-    if (seesEveryStep(pathU) && seesEveryStep(pathV)) {
-        return report("index-checked", true);
-    }
+    // Case 2: the forest is not the same as this transaction's graph
+    // There are no uncommitted changes
 
-    return report("search", search());
+    // Case 3: the forest is not the same as this transaction's graph
+    // There are uncommitted changes
+
 }
 
 bool NativeDynamicConnectivityIndex::isBackedByRelTable(
@@ -506,7 +419,7 @@ void NativeDynamicConnectivityIndex::commitRelInsert(
     // Stamp the commit time before the change, under the same lock, so no
     // reader can mistake a half-applied commit for its own snapshot.
     std::unique_lock lock{mtx};
-    lastChangeTS = transaction::Transaction::Get(*context)->getCommitTS();
+    lastInsertTS = transaction::Transaction::Get(*context)->getCommitTS();
     backend->insertEdge(
         toBackendKey(srcNodeOffset),
         toBackendKey(dstNodeOffset));
@@ -521,8 +434,7 @@ void NativeDynamicConnectivityIndex::commitRelDelete(
 
     // As in commitRelInsert: stamp first, under the lock that guards the change.
     std::unique_lock lock{mtx};
-    lastChangeTS = transaction::Transaction::Get(*context)->getCommitTS();
-    lastDeleteTS = lastChangeTS;
+    lastDeleteTS = transaction::Transaction::Get(*context)->getCommitTS();
 
     uint64_t collectIncidentNs = 0;
     uint64_t uniqueNeighborsNs = 0;
