@@ -240,7 +240,7 @@ bool NativeDynamicConnectivityIndex::connected(main::ClientContext* context,
     // Case 0: the forest is exactly this transaction's graph. True when the transaction has
     // no uncommitted changes of its own AND no commit has changed the forest since it began.
     const auto case0 = [&] {
-        return !hasPendingInserts && !hasPendingDeletes && startTS >= lastChangeTS;
+        return !hasPendingInserts && !hasPendingDeletes && startTS >= lastInsertTS && startTS >= lastDeleteTS;
     };
     if (backend->queryRestructures()) {
         std::unique_lock lock{mtx}; // The D-tree's query rewrites the forest.
