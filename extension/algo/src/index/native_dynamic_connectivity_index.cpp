@@ -118,7 +118,7 @@ bool NativeDynamicConnectivityIndex::connected(common::nodeID_t src, common::nod
 
 void NativeDynamicConnectivityIndex::setBuildTimestamp(common::transaction_t startTS) {
     std::unique_lock lock{mtx};
-    lastChangeTS = startTS;
+    lastInsertTS = startTS;
     lastDeleteTS = startTS;
 }
 
@@ -236,8 +236,6 @@ bool NativeDynamicConnectivityIndex::connected(main::ClientContext* context,
     const bool hasPendingDeletes = relTable->hasUncommittedDeletes(transaction);
     const auto insertVersions =
         hasPendingInserts ? uncommittedInsertVersions(context) : EdgeVersions{};
-
-    const auto startTS = transaction->getStartTS();
 
     // Case 0: the forest is exactly this transaction's graph. True when the transaction has
     // no uncommitted changes of its own AND no commit has changed the forest since it began.
