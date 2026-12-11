@@ -243,32 +243,56 @@ bool NativeDynamicConnectivityIndex::connected(main::ClientContext* context,
     const auto insertVersions =
         hasPendingInserts ? uncommittedInsertVersions(context) : EdgeVersions{};
 
-    // Case 0: the forest is exactly this transaction's graph. True when the transaction has
-    // no uncommitted changes of its own AND no commit has changed the forest since it began.
+    // Case 0: the forest is exactly this transaction's graph. 
+    // There are no uncommitted changes
     const auto case0 = [&] {
         return !hasPendingInserts && !hasPendingDeletes && startTS >= lastInsertTS && startTS >= lastDeleteTS;
     };
-    if (backend->queryRestructures()) {
-        std::unique_lock lock{mtx}; // The D-tree's query rewrites the forest.
-        if (case0()) {
-            return backend->connected(u, v);
-        }
-    } else {
-        std::shared_lock lock{mtx};
-        if (case0()) {
-            return backend->connected(u, v);
+
+    if (!hasPendingInserts && !hasPendingDeletes) {
+        if (backend->queryRestructures()) {
+            std::unique_lock lock{mtx}; // The D-tree's query rewrites the forest.
+            if (case0()) {
+                return backend->connected(u, v);
+            }
+        } else {
+            std::shared_lock lock{mtx};
+            if (case0()) {
+                return backend->connected(u, v);
+            }
         }
     }
 
     // Case 1: the forest is exactly this transaction's graph. 
     // There are uncommitted changes 
+    const auto case1 = [&] {
+        return (hasPendingInserts || hasPendingDeletes) && startTS >= lastInsertTS && startTS >= lastDeleteTS;
+    };
+
+    // if(hasPendingInserts || hasPendingDeletes) {
+    //
+    // }
 
 
     // Case 2: the forest is not the same as this transaction's graph
     // There are no uncommitted changes
 
-    // Case 3: the forest is not the same as this transaction's graph
-    // There are uncommitted changes
+
+    // Case 3 (at least two writers, not allowed)
+    // the forest is not the same as this transaction's graph
+    // There are uncommitted changes. 
+    // Current solution does not support multiple writers.
+    const auto case3 = [&] {
+        return (hasPendingInserts || hasPendingDeletes) && (startTS < lastInsertTS || startTS < lastDeleteTS);
+    };
+
+    {
+        std::shared_lock lock{mtx};
+        if (case3()) {
+            throw common::RuntimeException(
+                "Current dynamic connectivity index does not support multiple writers");
+        }
+    }
 
     std::unique_ptr<graph::OnDiskGraph> cachedGraph;
     std::unique_ptr<graph::NbrScanState> cachedScanState;
